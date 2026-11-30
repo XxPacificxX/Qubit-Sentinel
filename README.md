@@ -1,4 +1,9 @@
-# Qubit Sentinel
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/banner-dark.svg">
+    <img alt="Qubit Sentinel: a blue shield holding a Bloch sphere with an orange state vector, next to the words Qubit Sentinel and the tagline AI experiments for the quantum era" src="docs/logo/banner-light.svg" width="560">
+  </picture>
+</h1>
 
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-2a78d6)
 ![License: MIT](https://img.shields.io/badge/license-MIT-2a78d6)
@@ -144,8 +149,9 @@ src/qailab/
   pqc/      rules.py, scanner.py, risk.py, report.py (CBOM + Markdown), llm.py (Claude review)
   cli.py
 examples/demo_app/   deliberately vulnerable code for the scanner
-scripts/             make_figures.py (README charts from saved results)
+scripts/             make_figures.py (README charts), make_logo.py (logo and banners)
 docs/figures/        rendered charts
+docs/logo/           logo mark and light/dark banners (SVG + PNG)
 tests/               python -m pytest
 ```
 
