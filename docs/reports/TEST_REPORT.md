@@ -6,9 +6,9 @@ Clean main at 63fbaf807d2a3d0e8f36e440f7b7b8bcf1e74f3f passed all 13 existing te
 
 ## Final local run
 
-Windows 11 and Python 3.12.16 recorded **30 passed, 0 failed, 2 skipped** and **87% line coverage** (1,321 of 1,520 statements). The Windows token lacked symbolic-link creation privileges. The hard-link and property-based traversal tests passed. Linux CI also executes the symlink tests.
+Windows 11 and Python 3.12.16 recorded **30 passed, 0 failed, 2 skipped** and **87% line coverage** (1,323 of 1,523 statements). The Windows token lacked symbolic-link creation privileges. The hard-link and property-based traversal tests passed. Linux CI also executes the symlink tests.
 
-Scanner coverage was 94%, deterministic risk 98%, report formats 97%, policy 89%, and cross-platform file I/O 71% on Windows. Fidelity dataset and model coverage were 93% each, and QEC training coverage was 96%. The separate Streamlit smoke test was outside the pytest coverage run. Hypothesis 6.131.9 was used locally because Application Control blocked a native extension in the newer build.
+Scanner coverage was 94%, deterministic risk 98%, report formats 97%, policy 89%, and cross-platform file I/O 71% on Windows. Fidelity dataset and model coverage were 93% each, and QEC training coverage was 96%. The separate Streamlit smoke test rendered all four result tracks and their JSON downloads outside the pytest coverage run. Hypothesis 6.131.9 was used locally because Application Control blocked a native extension in the newer build.
 
 Ruff, mypy (24 source files), and pre-commit configuration validation passed locally. The live Anthropic service and GPU execution were not exercised.
 
@@ -20,7 +20,7 @@ Ruff, mypy (24 source files), and pre-commit configuration validation passed loc
 - CycloneDX 1.6 and SARIF 2.1.0 reports from the bundled demo validated against their schemas.
 - A fresh environment with the built wheel and no dependencies ran the scanner and emitted all six reports. The core did not install NumPy, PyTorch, Qiskit, Anthropic, or Streamlit.
 - The dependency audit found no known vulnerabilities in the resolved local environment. Advisory coverage is limited to the installed packages and the service's published records.
-- The workflow YAML parsed locally. GitHub runners are responsible for Linux and macOS validation and CodeQL.
+- The initial Linux, macOS, and Windows GitHub runners each passed all 32 pytest cases, including the link tests. CodeQL passed. Runner-specific packaging and type-check findings prompted a follow-up change.
 
 ## Commands
 

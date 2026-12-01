@@ -16,4 +16,6 @@ A scan of the six bundled demo files found 18 indicators. Two were critical, a w
 
 The tracked PEM example is placeholder text inside a PEM envelope. Repository checks inspected Git history for common credential markers and checked staged additions before publication. Secret pattern checks are heuristic. MIT licensing is retained.
 
+The first GitHub Actions audit flagged the runner-provided setuptools 78.1.0. The follow-up requires setuptools 84.1 or newer in builds and upgrades the audit runner before scanning. It checks the upstream PyTorch release separately because the CPU wheel has a local version suffix that the PyPI advisory backend skips. See the [setuptools advisory](https://github.com/pypa/setuptools/security/advisories/GHSA-xmj3-9gf7-h52w).
+
 Remaining limitations include heuristic rule matching, incomplete language and manifest coverage, scanner blind spots around inaccessible inputs, and directory-mutation risks on shared output paths. PEM metadata does not establish trust or revocation status. The readiness indicator is specific to this project. External AI outputs require human review.

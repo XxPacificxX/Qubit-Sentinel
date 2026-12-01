@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
+import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -41,6 +42,8 @@ def _open_directory(path: Path, stack: ExitStack) -> int:
 
 
 def _windows_final_path(fd: int) -> str:
+    if sys.platform != "win32":
+        raise OSError("final handle paths require Windows")
     import ctypes
     import msvcrt
     from ctypes import wintypes
