@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import io
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ from qiskit import transpile
 from qiskit.quantum_info import Statevector, hellinger_fidelity
 from qiskit_aer import AerSimulator
 
+from ..files import atomic_text
 from .circuits import random_circuit
 from .features import circuit_features
 
@@ -16,11 +18,12 @@ from .features import circuit_features
 def get_backend(name: str = "FakeManilaV2"):
     """A simulated IBM device (calibration data snapshot) from qiskit-ibm-runtime."""
     from qiskit_ibm_runtime import fake_provider
+    from qiskit_ibm_runtime.fake_provider.fake_backend import FakeBackendV2
 
-    try:
-        return getattr(fake_provider, name)()
-    except AttributeError:
-        raise ValueError(f"unknown fake backend {name!r}; try FakeManilaV2, FakeLimaV2, FakeNairobiV2") from None
+    backend = getattr(fake_provider, name, None) if name.startswith("Fake") else None
+    if not isinstance(backend, type) or not issubclass(backend, FakeBackendV2) or backend is FakeBackendV2:
+        raise ValueError(f"unknown fake backend {name!r}; try FakeManilaV2, FakeLimaV2, FakeNairobiV2")
+    return backend()
 
 
 def build_dataset(num_circuits: int, backend_name: str = "FakeManilaV2", shots: int = 2000,
@@ -37,6 +40,8 @@ def build_dataset(num_circuits: int, backend_name: str = "FakeManilaV2", shots: 
         raise ValueError("target must be 'mirror' or 'hellinger'")
     backend = get_backend(backend_name)
     max_qubits = min(max_qubits, backend.num_qubits)
+    if not (1 <= min_qubits <= max_qubits and num_circuits >= 1 and shots >= 1 and max_depth >= 1 and seed >= 0):
+        raise ValueError("expected positive dataset dimensions and feasible qubit bounds")
     sim = AerSimulator.from_backend(backend)
     rng = np.random.default_rng(seed)
     rows = []
@@ -65,13 +70,13 @@ def build_dataset(num_circuits: int, backend_name: str = "FakeManilaV2", shots: 
 
 
 def save_csv(rows: list[dict], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(rows)
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+    atomic_text(path, stream.getvalue())
 
 
 def load_csv(path: Path) -> list[dict]:
-    with path.open() as f:
+    with path.open(encoding="utf-8", newline="") as f:
         return [{k: float(v) for k, v in r.items()} for r in csv.DictReader(f)]

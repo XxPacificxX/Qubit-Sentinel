@@ -1,29 +1,17 @@
-"""Optional Claude review of static findings.
-
-Static rules cannot tell a real RSA key exchange from a string in a docstring, or
-whether an RSA key encrypts or signs. For each file with findings, Claude sees
-only the lines around each finding (not the whole repository) and returns, per
-finding: is it real usage, what it is used for, an adjusted risk, and a concrete
-migration step for this code.
-
-Requires ``pip install anthropic`` and credentials (``ANTHROPIC_API_KEY`` or ``ant auth login``).
-"""
+"""Opt-in advisory AI review of scanner metadata. Source and paths are omitted."""
 from __future__ import annotations
 
 import json
-from collections import defaultdict
 from pathlib import Path
 
+from .policy import FINGERPRINT
 from .risk import LEVELS
 from .scanner import Finding
 
 MODEL = "claude-opus-5-5"
-CONTEXT_LINES = 4
 
 SYSTEM = """You are a cryptography engineer helping a team prepare a codebase for post-quantum migration.
-A static scanner flagged the lines below. For each finding, decide from the surrounding code:
-- whether it is real cryptographic usage (not a comment, docstring, test string, or unrelated identifier),
-- what it is used for,
+A static scanner supplied rule metadata only. Offer general migration guidance based on the detected family and stated usage. Treat validity and exact application behavior as unverified.
 - the risk: critical (private keys in source, or keys already weak classically), high (key exchange or
   encryption protecting data that must stay secret: harvest-now-decrypt-later), medium (signatures,
   authentication), low or info (tests, already post-quantum, or not real usage),
@@ -58,26 +46,18 @@ SCHEMA = {
 }
 
 
-def _excerpt(lines: list[str], fs: list[Finding]) -> str:
-    keep: set[int] = set()
-    for f in fs:
-        keep.update(range(max(1, f.line - CONTEXT_LINES), min(len(lines), f.line + CONTEXT_LINES) + 1))
-    out, prev = [], 0
-    for n in sorted(keep):
-        if prev and n != prev + 1:
-            out.append("...")
-        out.append(f"{n:>5}| {lines[n - 1]}")
-        prev = n
-    return "\n".join(out)
-
-
 def build_prompt(path: str, lines: list[str], fs: list[Finding]) -> str:
-    listing = "\n".join(
-        f"- {f.id}: line {f.line}, scanner says {f.family} ({f.usage})"
-        + (f", key size {f.key_size}" if f.key_size else "") + (f", curve {f.curve}" if f.curve else "")
-        + f", static risk {f.risk}" for f in fs)
-    return (f"File: {path} (language: {fs[0].language})\n\nFindings:\n{listing}\n\n"
-            f"Code excerpt (line numbers on the left):\n```\n{_excerpt(lines, fs)}\n```")
+    """The historical path and lines arguments are ignored."""
+    from .rules import RULES
+
+    rules = {rule.id: rule for rule in RULES}
+    listing = []
+    for f in fs:
+        rule = rules.get(f.rule_id)
+        if rule is None or not FINGERPRINT.fullmatch(f.id):
+            continue
+        listing.append(f"- {f.id}: {rule.description}")
+    return "Static rule metadata:\n" + "\n".join(listing)
 
 
 def review_file(client, path: str, lines: list[str], fs: list[Finding]) -> dict[str, dict]:
@@ -92,39 +72,38 @@ def review_file(client, path: str, lines: list[str], fs: list[Finding]) -> dict[
         messages=[{"role": "user", "content": build_prompt(path, lines, fs)}],
     )
     if response.stop_reason == "refusal":
-        raise RuntimeError(f"declined to review {path}")
+        raise RuntimeError("provider declined review")
     if response.stop_reason == "max_tokens":
-        raise RuntimeError(f"review of {path} was cut off (max_tokens)")
+        raise RuntimeError("provider response exceeded token limit")
     text = next(b.text for b in response.content if b.type == "text")
     valid = {f.id for f in fs}
     return {r["id"]: r for r in json.loads(text)["findings"] if r["id"] in valid}
 
 
-def triage(findings: list[Finding], root: str | Path, client=None, log=print) -> int:
-    """Attach Claude's review to ``finding.llm`` in place. Returns how many findings were reviewed."""
-    import anthropic
-
-    client = client or anthropic.Anthropic()
-    by_file: dict[str, list[Finding]] = defaultdict(list)
-    for f in findings:
-        by_file[f.file].append(f)
-
-    reviewed = 0
-    for path, fs in by_file.items():
-        lines = (Path(root) / path).read_text(encoding="utf-8", errors="replace").splitlines()
+def triage(findings: list[Finding], root: str | Path, client=None, log=print,
+           *, allow_external: bool = False, timeout: float = 30.0) -> int:
+    """Attach advisory reviews. A supplied client supports local testing."""
+    if not 0 < timeout < float("inf"):
+        raise ValueError("AI timeout must be finite and positive")
+    if client is None:
+        if not allow_external:
+            raise ValueError("external AI review requires explicit opt-in")
         try:
-            reviews = review_file(client, path, lines, fs)
-        except anthropic.AuthenticationError:
-            raise RuntimeError("No valid Anthropic credentials: set ANTHROPIC_API_KEY or run `ant auth login`.") from None
-        except anthropic.RateLimitError:
-            log(f"  [llm] rate limited on {path}; keeping static results for this file")
+            import anthropic
+        except ImportError as exc:
+            raise RuntimeError("install qailab[llm] for AI review") from exc
+        client = anthropic.Anthropic(timeout=timeout, max_retries=0)
+    reviewed = 0
+    for offset in range(0, len(findings), 25):
+        batch = findings[offset:offset + 25]
+        try:
+            reviews = review_file(client, "", [], batch)
+        except Exception as exc:
+            # Provider error messages may include request details.
+            log(f"  [llm] review skipped ({type(exc).__name__})")
             continue
-        except (anthropic.APIStatusError, anthropic.APIConnectionError, RuntimeError, json.JSONDecodeError) as e:
-            log(f"  [llm] skipped {path}: {e}")
-            continue
-        for f in fs:
+        for f in batch:
             if f.id in reviews:
                 f.llm = {k: v for k, v in reviews[f.id].items() if k != "id"}
                 reviewed += 1
-        log(f"  [llm] reviewed {path} ({len(reviews)}/{len(fs)} findings)")
     return reviewed

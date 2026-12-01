@@ -49,8 +49,10 @@ def shield(scale=1.0):
 
 
 def draw_mark(ax):
-    ax.set_xlim(-1.15, 1.15); ax.set_ylim(-1.15, 1.15)
-    ax.set_aspect("equal"); ax.axis("off")
+    ax.set_xlim(-1.15, 1.15)
+    ax.set_ylim(-1.15, 1.15)
+    ax.set_aspect("equal")
+    ax.axis("off")
 
     ax.add_patch(Polygon(shield(), closed=True, fc=BLUE, ec="none", zorder=0))
     ax.add_patch(Polygon(shield(0.86) + [0, 0.005], closed=True, fc="none", ec=WHITE, lw=1.6,
@@ -94,7 +96,9 @@ def banner(theme):
     fig = plt.figure(figsize=(8.8, 2.4))
     draw_mark(fig.add_axes([0.0, 0.02, 0.26, 0.96]))
     ax = fig.add_axes([0.25, 0, 0.75, 1])
-    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
 
     fig.canvas.draw()
     rend = fig.canvas.get_renderer()
