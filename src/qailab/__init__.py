@@ -5,4 +5,4 @@
 - ``qailab.pqc``   - defend against them: find quantum-vulnerable cryptography in code
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

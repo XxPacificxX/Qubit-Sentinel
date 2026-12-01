@@ -1,104 +1,157 @@
-"""Outputs: CycloneDX 1.6 cryptography bill of materials (CBOM), findings JSON, and a Markdown report."""
+"""Local inventory, migration and code-scanning reports."""
 from __future__ import annotations
 
+import csv
+import html
+import io
 import json
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
-from .risk import LEVELS, LIB_HINT
+from ..files import atomic_text
+from .risk import LEVELS
 from .scanner import ScanResult
 
-PRIMITIVE = {"key-exchange": "key-agree", "encryption": "pke", "signature": "signature", "hash": "hash",
-             "symmetric": "block-cipher", "protocol": "key-agree", "public-key": "pke", "pqc": "other",
-             "ssh-key": "signature", "certificate": "signature", "key-material": "other"}
-PQC_LEVEL = {"ML-KEM": 3, "ML-DSA": 3, "SLH-DSA": 1, "PQC": 1, "AES-128": 1}
-
-
-def _effective_risk(f) -> str:
-    return (f.llm or {}).get("risk") or f.risk
+PRIMITIVE = {"key-exchange": "key-agree", "encryption": "pke", "signature": "signature",
+             "hash": "hash", "symmetric": "block-cipher"}
 
 
 def to_cyclonedx(result: ScanResult) -> dict:
-    groups = defaultdict(list)
+    groups: dict[tuple, list] = defaultdict(list)
     for f in result.findings:
-        groups[(f.family, f.usage, f.key_size, f.curve)].append(f)
+        if f.usage not in {"dependency", "key-material", "certificate", "ssh-key", "protocol"}:
+            groups[(f.family, f.usage, f.key_size, f.curve)].append(f)
     components = []
-    for (family, usage, key_size, curve), fs in sorted(groups.items(), key=lambda kv: str(kv[0])):
+    for (family, usage, key_size, curve), findings in sorted(groups.items(), key=lambda item: str(item[0])):
         name = family + (f"-{key_size}" if key_size else "") + (f" ({curve})" if curve else "")
-        props = {"primitive": PRIMITIVE.get(usage, "unknown"),
-                 "nistQuantumSecurityLevel": 0 if fs[0].quantum_vulnerable else PQC_LEVEL.get(family, 0)}
+        algorithm = {"primitive": PRIMITIVE.get(usage, "other")}
         if curve:
-            props["curve"] = curve
+            algorithm["curve"] = curve
         if key_size:
-            props["parameterSetIdentifier"] = str(key_size)
+            algorithm["parameterSetIdentifier"] = str(key_size)
         components.append({
-            "type": "cryptographic-asset",
-            "bom-ref": f"crypto-{len(components) + 1}",
-            "name": name,
-            "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": props},
-            "evidence": {"occurrences": [{"location": f.file, "line": f.line} for f in fs]},
+            "type": "cryptographic-asset", "bom-ref": findings[0].id, "name": name,
+            "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": algorithm},
+            "evidence": {"occurrences": [{"location": f.file, "line": f.line} for f in findings]},
             "properties": [
                 {"name": "qailab:usage", "value": usage},
-                {"name": "qailab:max-risk", "value": max((_effective_risk(f) for f in fs), key=LEVELS.index)},
-                {"name": "qailab:quantum-vulnerable", "value": str(fs[0].quantum_vulnerable).lower()},
+                {"name": "qailab:max-risk", "value": max((f.risk for f in findings), key=LEVELS.index)},
             ],
         })
     return {
         "bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": f"urn:uuid:{uuid.uuid4()}", "version": 1,
         "metadata": {"timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                     "tools": {"components": [{"type": "application", "name": "qailab-pqc-scan"}]},
-                     "component": {"type": "application", "name": Path(result.root).name}},
+                     "tools": {"components": [{"type": "application", "name": "qailab-pqc-scan"}]}},
         "components": components,
     }
 
 
-def to_markdown(result: ScanResult, llm_used: bool) -> str:
-    fs = sorted(result.findings, key=lambda f: (-LEVELS.index(_effective_risk(f)), f.file, f.line))
-    by_risk = Counter(_effective_risk(f) for f in fs)
-    vuln = sum(f.quantum_vulnerable for f in fs)
-    pqc = sum(f.family in ("ML-KEM", "ML-DSA", "SLH-DSA", "PQC") for f in fs)
-    lines = [
-        f"# Post-quantum readiness: `{Path(result.root).name}`", "",
-        f"Scanned {result.files_scanned} files, found {len(fs)} cryptographic usages: "
-        f"**{vuln} quantum-vulnerable**, {pqc} already post-quantum."
-        + (" Findings were reviewed by Claude." if llm_used else " Static analysis only (run with `--llm` for a Claude review)."),
-        "", "| Risk | Count |", "|---|---|",
-    ]
-    lines += [f"| {lvl} | {by_risk[lvl]} |" for lvl in reversed(LEVELS) if by_risk[lvl]]
-    lines += ["", "## Findings", "", "| Risk | Location | Algorithm | Usage | Note |", "|---|---|---|---|---|"]
-    for f in fs:
-        algo = f.family + (f"-{f.key_size}" if f.key_size else "") + (f" ({f.curve})" if f.curve else "")
-        note = (f.llm or {}).get("rationale") or (f.reasons[0] if f.reasons else "")
-        if f.llm and f.llm.get("is_real_usage") is False:
-            note = "Likely false positive: " + note
-        lines.append(f"| {_effective_risk(f)} | `{f.file}:{f.line}` | {algo} | {(f.llm or {}).get('purpose') or f.usage} "
-                     f"| {note.replace('|', '/')} |")
-    lines += ["", "## How to migrate", ""]
-    seen = set()
-    for f in fs:
-        rec = (f.llm or {}).get("migration") or f.recommendation
-        if not rec or rec in seen:
+def to_sarif(result: ScanResult) -> dict:
+    rules = {}
+    entries = []
+    for f in result.findings:
+        if f.suppression:
             continue
-        seen.add(rec)
-        same = [g for g in fs if ((g.llm or {}).get("migration") or g.recommendation) == rec]
-        families = ", ".join(sorted({g.family for g in same}))
-        where = ", ".join(f"`{w}`" for w in sorted({g.file for g in same}))
-        lines.append(f"- **{families}** ({where}): {rec}")
-    langs = sorted({f.language for f in fs if f.quantum_vulnerable and f.language in LIB_HINT})
-    if langs:
-        lines += ["", "### Post-quantum libraries for the languages found", ""]
-        lines += [f"- {LIB_HINT[lang]}" for lang in langs]
+        rules[f.rule_id] = {"id": f.rule_id, "shortDescription": {"text": f.description}}
+        level = ("note", "note", "warning", "error", "error")[LEVELS.index(f.risk)]
+        entries.append({
+            "ruleId": f.rule_id, "level": level,
+            "message": {"text": f"{f.description}. {f.recommendation}"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(f.file)},
+                                                "region": {"startLine": f.line}}}],
+            "partialFingerprints": {"qailabFinding/v1": f.id},
+            "properties": {"category": f.category},
+        })
+    return {"version": "2.1.0", "runs": [{
+        "tool": {"driver": {"name": "Qubit Sentinel", "rules": list(rules.values())}},
+        "invocations": [{"executionSuccessful": result.complete}],
+        "results": entries,
+    }]}
+
+
+def migration_summary(result: ScanResult) -> dict:
+    active = [f for f in result.findings if not (f.suppression or f.in_comment or f.in_test)]
+    migration = sum(f.quantum_vulnerable for f in active)
+    positive = sum(f.family in {"ML-KEM", "ML-DSA", "SLH-DSA", "PQC"} for f in active)
+    total = positive + migration
+    return {"score": round(100 * positive / total, 1) if total and result.complete else None,
+            "pqc_indicators": positive, "quantum_migration_indicators": migration,
+            "suppressed": sum(bool(f.suppression) for f in result.findings)}
+
+
+def _markdown(value: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in " /._-:" else f"&#{ord(ch)};" for ch in value)
+
+
+def to_markdown(result: ScanResult, llm_used: bool) -> str:
+    summary = migration_summary(result)
+    active = Counter(f.risk for f in result.findings if not f.suppression)
+    lines = ["# Post-quantum readiness", "",
+             f"Read {result.files_scanned} files with {result.skipped} skipped candidates.",
+             f"Detected {summary['quantum_migration_indicators']} quantum-vulnerable indicators "
+             f"and {summary['pqc_indicators']} PQC indicators in active source.",
+             f"Qailab indicator score: {summary['score']} (PQC share of those indicators, project-specific).",
+             "", "AI advisories are available in the local findings JSON." if llm_used else "Offline static analysis.",
+             "", "| Severity | Active findings |", "|---|---|"]
+    if not result.complete:
+        lines[3:3] = ["**Partial scan.** A scan limit was reached."]
+    lines.extend(f"| {level} | {active[level]} |" for level in reversed(LEVELS))
+    if result.baseline:
+        lines += ["", "## Baseline comparison", ""]
+        for name, values in result.baseline.items():
+            lines.append(f"- {name}: {len(values) if values is not None else 'unverified'}")
+    lines += ["", "## Findings", "", "| Severity | Category | Location | Algorithm | Guidance |",
+              "|---|---|---|---|---|"]
+    for f in sorted(result.findings, key=lambda f: (-LEVELS.index(f.risk), f.file, f.line)):
+        severity = f"{f.risk} (suppressed: {f.suppression})" if f.suppression else f.risk
+        location = f"{f.file}:{f.line}"
+        lines.append("| " + " | ".join(_markdown(x) for x in
+                     (severity, f.category, location, f.family, f.recommendation)) + " |")
     return "\n".join(lines) + "\n"
+
+
+def to_csv(result: ScanResult) -> str:
+    fields = ("id", "rule_id", "file", "line", "family", "risk", "category", "suppression")
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fieldnames=fields)
+    writer.writeheader()
+    for f in result.findings:
+        row = {field: getattr(f, field) for field in fields}
+        for field, value in row.items():
+            if isinstance(value, str) and (value.lstrip().startswith(("=", "+", "-", "@"))
+                                           or value.startswith(("\t", "\r", "\n"))):
+                row[field] = "'" + value
+        writer.writerow(row)
+    return stream.getvalue()
+
+
+def to_html(result: ScanResult) -> str:
+    rows = []
+    for f in result.findings:
+        cells = (f.risk, f.category, f"{f.file}:{f.line}", f.family, f.suppression or f.recommendation)
+        rows.append("<tr>" + "".join(f"<td>{html.escape(cell)}</td>" for cell in cells) + "</tr>")
+    state = "Completed" if result.complete else "Partial"
+    return ("<!doctype html><html lang='en'><meta charset='utf-8'><title>Qubit Sentinel</title>"
+            f"<h1>Cryptographic inventory</h1><p>{state} scan, {result.files_scanned} files read, "
+            f"{result.skipped} skipped candidates.</p><table><thead><tr><th>Severity</th><th>Category</th>"
+            "<th>Location</th><th>Family</th><th>Guidance</th></tr></thead><tbody>"
+            + "".join(rows) + "</tbody></table></html>\n")
 
 
 def write_reports(result: ScanResult, out_dir: str | Path, llm_used: bool = False) -> dict[str, Path]:
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    paths = {"cbom": out / "cbom.cdx.json", "findings": out / "findings.json", "report": out / "report.md"}
-    paths["cbom"].write_text(json.dumps(to_cyclonedx(result), indent=2))
-    paths["findings"].write_text(json.dumps({"root": result.root, "files_scanned": result.files_scanned,
-                                             "findings": [f.to_dict() for f in result.findings]}, indent=2))
-    paths["report"].write_text(to_markdown(result, llm_used), encoding="utf-8")
+    paths = {key: out / filename for key, filename in (
+        ("cbom", "cbom.cdx.json"), ("findings", "findings.json"), ("report", "report.md"),
+        ("sarif", "scan.sarif"), ("csv", "findings.csv"), ("html", "report.html"))}
+    findings = {"root": Path(result.root).name, "files_scanned": result.files_scanned,
+                "complete": result.complete, "skipped": result.skipped, "baseline": result.baseline,
+                "migration": migration_summary(result), "findings": [f.to_dict() for f in result.findings]}
+    for key, data in (("cbom", to_cyclonedx(result)), ("findings", findings), ("sarif", to_sarif(result))):
+        atomic_text(paths[key], json.dumps(data, indent=2, allow_nan=False) + "\n")
+    atomic_text(paths["report"], to_markdown(result, llm_used))
+    atomic_text(paths["csv"], to_csv(result))
+    atomic_text(paths["html"], to_html(result))
     return paths

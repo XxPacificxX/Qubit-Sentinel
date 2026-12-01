@@ -18,7 +18,7 @@ ANY: set[str] = set()  # empty = every scanned file
 
 # Shor's algorithm breaks these (factoring / discrete log)
 QUANTUM_VULNERABLE = {"RSA", "EC", "ECDSA", "ECDH", "DH", "DSA", "Ed25519", "Ed448", "EdDSA",
-                      "X25519", "X448", "TLS-classical", "SSH-key", "Certificate", "PrivateKey"}
+                      "X25519", "X448", "TLS-classical", "SSH-key"}
 CLASSICALLY_WEAK_HASH = {"MD5", "SHA-1"}
 PQC = {"ML-KEM", "ML-DSA", "SLH-DSA", "PQC"}
 
@@ -58,11 +58,15 @@ def _r(id, regex, family, usage, exts, description, flags=0):
 
 
 RULES: list[Rule] = [
+    _r("generic.crypto-dependency",
+       r"(?i)(?:^|[\s\x22\x27])(?:cryptography|pycryptodome|pycryptodomex|liboqs|liboqs-python|golang.org/x/crypto|"
+       r"@noble/post-quantum|ring|openssl)(?=[\s\x22\x27<>=~!;,:\[]|$)",
+       "CryptoDependency", "dependency", ANY, "Cryptographic dependency reference in a manifest"),
     # --- key material and protocol config (any file) ---
     _r("generic.private-key", r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
-       "PrivateKey", "key-material", ANY, "Private key committed to the repository"),
+       "PrivateKey", "key-material", ANY, "Private-key marker in a scanned file"),
     _r("generic.certificate", r"-----BEGIN CERTIFICATE-----", "Certificate", "certificate", ANY,
-       "X.509 certificate (RSA/ECDSA signed)"),
+       "X.509 certificate marker; algorithm unknown"),
     _r("generic.ssh-key", r"\b(ssh-rsa|ssh-dss|ecdsa-sha2-nistp\d+|ssh-ed25519) AAAA", "SSH-key", "ssh-key", ANY,
        "SSH public key"),
     _r("generic.tls-kex", r"\b(?:TLS_ECDHE_|TLS_DHE_|TLS_RSA_WITH|ECDHE-(?:RSA|ECDSA)-|DHE-RSA-)", "TLS-classical",
@@ -78,7 +82,7 @@ RULES: list[Rule] = [
     _r("generic.aes128", r"(?i)\baes[-_]?128\b", "AES-128", "symmetric", ANY,
        "AES-128 (Grover's algorithm reduces margin; AES-256 preferred for long-term secrecy)"),
     _r("generic.pqc", r"(?i)\b(ml-?kem(?:-?\d+)?|kyber\d*|ml-?dsa(?:-?\d+)?|dilithium\d*|slh-?dsa|sphincs\+?|x25519mlkem768|liboqs|oqs\.(?:KeyEncapsulation|Signature))\b",
-       "PQC", "pqc", ANY, "Post-quantum algorithm already in use"),
+       "PQC", "pqc", ANY, "Possible post-quantum algorithm or library reference"),
 
     # --- Python ---
     _r("py.cryptography.rsa", r"\brsa\.(generate_private_key|RSAPrivateKey|RSAPublicNumbers)\b", "RSA", None, PY,

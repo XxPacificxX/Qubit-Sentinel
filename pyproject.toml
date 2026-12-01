@@ -1,33 +1,27 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "qailab"
-version = "0.1.0"
-description = "Qubit Sentinel: neural QEC decoding, circuit noise prediction, and post-quantum crypto scanning"
+version = "0.2.0"
+description = "Qubit Sentinel: reproducible quantum computing experiments and defensive cryptographic inventory"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Michael Koppelmann" }]
-keywords = ["quantum computing", "quantum error correction", "surface code", "machine learning",
-            "post-quantum cryptography", "qiskit", "cbom"]
 requires-python = ">=3.10"
-dependencies = [
-    "numpy",
-    "scikit-learn",
-    "pymatching>=2.2",
-    "torch",
-    "qiskit>=1.0",
-    "qiskit-aer",
-    "qiskit-ibm-runtime",
-]
+dependencies = []
 
 [project.optional-dependencies]
+qec = ["numpy", "scipy", "pymatching>=2.2", "torch>=2.6"]
+noise = ["numpy", "scipy", "scikit-learn", "qiskit>=1.2", "qiskit-aer", "qiskit-ibm-runtime"]
 stim = ["stim"]
 llm = ["anthropic>=2.0"]
 plot = ["matplotlib"]
-dev = ["pytest"]
+benchmark = ["cryptography>=47"]
+dashboard = ["streamlit"]
+dev = ["pytest", "pytest-cov", "hypothesis", "ruff", "mypy", "build", "pip-audit", "pre-commit"]
 
 [project.urls]
 Repository = "https://github.com/XxPacificxX/Qubit-Sentinel"
@@ -40,3 +34,14 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+check_untyped_defs = true

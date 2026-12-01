@@ -3,5 +3,12 @@ __pycache__/
 .venv/
 .pytest_cache/
 results/
-reports/
+/reports/
 *.pt
+.coverage
+coverage.xml
+.hypothesis/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/

@@ -13,6 +13,7 @@ observable flip of shape ``(shots, 1)``, plus a PyMatching decoder for that mode
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import numpy as np
 import pymatching
@@ -29,7 +30,9 @@ def rotated_surface_code(d: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np
     if d < 3 or d % 2 == 0:
         raise ValueError("distance must be an odd integer >= 3")
     n = d * d
-    hz, hx, centers = [], [], []
+    hz: list[np.ndarray] = []
+    hx: list[np.ndarray] = []
+    centers: list[tuple[float, float]] = []
     for i in range(-1, d):
         for j in range(-1, d):
             support = [a * d + b for a in (i, i + 1) for b in (j, j + 1) if 0 <= a < d and 0 <= b < d]
@@ -53,6 +56,11 @@ def rotated_surface_code(d: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np
     return np.array(hz), np.array(hx), logical_z, np.array(centers)
 
 
+class _Sampler(Protocol):
+    def sample(self, shots: int, seed: int | None) -> tuple[np.ndarray, np.ndarray]: ...
+    def matching(self) -> pymatching.Matching: ...
+
+
 @dataclass
 class SurfaceCodeTask:
     distance: int
@@ -61,9 +69,11 @@ class SurfaceCodeTask:
     backend: str
     num_detectors: int
     detector_coords: np.ndarray  # (num_detectors, 3): row, col, round
-    _impl: object = field(repr=False, default=None)
+    _impl: _Sampler = field(repr=False)
 
     def sample(self, shots: int, seed: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        if shots < 1:
+            raise ValueError("sample size must be positive")
         return self._impl.sample(shots, seed)
 
     def matching(self) -> pymatching.Matching:
@@ -71,9 +81,10 @@ class SurfaceCodeTask:
 
 
 class _NumpyPhenomenological:
-    def __init__(self, d: int, rounds: int, p: float, q: float):
+    def __init__(self, d: int, rounds: int, p: float, q: float, pair_p: float):
         self.hz, _, self.logical, self.centers = rotated_surface_code(d)
-        self.rounds, self.p, self.q = rounds, p, q
+        self.rounds, self.p, self.q, self.pair_p = rounds, p, q, pair_p
+        self.pairs = np.arange(d * d).reshape(d, d)[:, :d - 1].reshape(-1, 2)
 
     @property
     def num_detectors(self) -> int:
@@ -89,6 +100,10 @@ class _NumpyPhenomenological:
         rng = np.random.default_rng(seed)
         nq = self.hz.shape[1]
         flips = (rng.random((shots, self.rounds, nq)) < self.p).astype(np.uint8)
+        if self.pair_p:
+            paired = rng.random((shots, self.rounds, len(self.pairs))) < self.pair_p
+            flips[:, :, self.pairs[:, 0]] ^= paired
+            flips[:, :, self.pairs[:, 1]] ^= paired
         errors = np.cumsum(flips, axis=1, dtype=np.uint8) % 2  # accumulated X errors per round
         syndrome = (errors.astype(np.int32) @ self.hz.T.astype(np.int32)) % 2
         meas = (rng.random(syndrome.shape) < self.q).astype(np.int32)
@@ -101,8 +116,11 @@ class _NumpyPhenomenological:
         return det.reshape(shots, -1).astype(np.uint8), obs.reshape(shots, 1).astype(np.uint8)
 
     def matching(self) -> pymatching.Matching:
-        w = np.log((1 - self.p) / self.p)
-        tw = np.log((1 - self.q) / self.q)
+        # Independent-edge approximation uses the actual per-qubit marginal.
+        p_marginal = np.full(self.hz.shape[1], self.p)
+        p_marginal[self.pairs.ravel()] += self.pair_p * (1 - 2 * self.p)
+        w = np.log((1 - p_marginal) / np.clip(p_marginal, 1e-12, None))
+        tw = np.log((1 - self.q) / max(self.q, 1e-12))
         return pymatching.Matching.from_check_matrix(
             self.hz, weights=w, repetitions=self.rounds, timelike_weights=tw,
             faults_matrix=self.logical.reshape(1, -1),
@@ -140,21 +158,28 @@ class _StimCircuit:
 def stim_available() -> bool:
     try:
         import stim  # noqa: F401
-    except Exception:  # ImportError, or a DLL blocked by OS policy
+    except (ImportError, OSError):
         return False
     return True
 
 
 def make_task(distance: int = 3, rounds: int | None = None, p: float = 0.03,
-              backend: str = "auto", measurement_p: float | None = None) -> SurfaceCodeTask:
+              backend: str = "auto", measurement_p: float | None = None,
+              pair_p: float = 0.0) -> SurfaceCodeTask:
     """Build a memory experiment. ``rounds`` defaults to ``distance``."""
-    rounds = rounds or distance
+    rounds = distance if rounds is None else rounds
+    if distance < 3 or distance % 2 == 0 or rounds < 1:
+        raise ValueError("expected odd distance >= 3 and positive rounds")
+    if any(not 0 <= rate < 0.5 for rate in (p, pair_p, p if measurement_p is None else measurement_p)):
+        raise ValueError("error probabilities must be in [0, 0.5)")
     if backend == "auto":
-        backend = "stim" if stim_available() else "numpy"
+        backend = "stim" if measurement_p is None and not pair_p and stim_available() else "numpy"
     if backend == "stim":
-        impl = _StimCircuit(distance, rounds, p)
+        if measurement_p is not None or pair_p:
+            raise ValueError("measurement-p and pair-p are supported by the NumPy sampler")
+        impl: _StimCircuit | _NumpyPhenomenological = _StimCircuit(distance, rounds, p)
     elif backend == "numpy":
-        impl = _NumpyPhenomenological(distance, rounds, p, measurement_p if measurement_p is not None else p)
+        impl = _NumpyPhenomenological(distance, rounds, p, measurement_p if measurement_p is not None else p, pair_p)
     else:
         raise ValueError(f"unknown backend {backend!r}")
     return SurfaceCodeTask(distance, rounds, p, backend, impl.num_detectors, impl.coords(), impl)
